@@ -1,0 +1,11 @@
+#project scope:
+user will ask query. it need to be converted to embeddings using
+openai model and then query it in the postgre tables with details from the 
+.env files. do the regular retrival, reranking and generate final answer. store the questio and 
+answers upto 10 in redis. if same question is asked again retrieve from redis
+
+#use skills: check if these  /llm and /datastores skills are applicable
+
+#create a proper project directory and required structure
+#a detailed readme file
+#a config_explainer.txt file which explain the highlevel architecture

@@ -1,0 +1,83 @@
+CONFIG EXPLAINER — high-level architecture and why it's shaped this way
+========================================================================
+
+WHAT THIS PROJECT DOES
+-----------------------
+Takes a natural-language question, embeds it, finds the closest passages in a
+PostgreSQL/pgvector table, reranks them, asks an LLM to answer using only
+those passages, and caches the last 10 question/answer pairs in Redis so a
+repeated question skips embedding, retrieval, reranking, and generation
+entirely.
+
+THE THREE LAYERS
+-----------------
+
+1. datastores/  (vendored, from the `datastores` skill)
+   One interface — `Datastores.from_env()` — over Postgres and Redis. This
+   project only ever calls two methods on it:
+     stores.postgres.search(table, embedding, k=..., metric=Distance.COSINE)
+     stores.redis.append_to_list / read_list
+   Postgres access is read-only by construction: `search()` runs a SELECT
+   with an ORDER BY on vector distance. There is no code path in this
+   project that calls `execute()` or writes to any table. Ingestion (getting
+   rows into that table) is a separate, deliberately absent concern.
+
+2. llm/  (vendored, from the `llm` skill)
+   One interface — `LLM.from_env()` — over OpenAI chat and embeddings, with
+   retry, exponential backoff, a circuit breaker, and token/cost budget
+   enforcement built in. This project calls exactly two methods:
+     model.embed([question])        -> vector for pgvector search
+     model.chat([system, user])     -> the final answer text
+
+3. rag/  (this project's own code, composing the two vendored packages)
+   config.py    — RAG_* environment variables: which table/columns to search,
+                  how many candidates to retrieve (RAG_RETRIEVAL_K), how many
+                  survive reranking (RAG_RERANK_K), how many Q&A pairs to
+                  cache (RAG_CACHE_MAX_SIZE).
+   cache.py     — QACache: get/put over a single Redis list capped at N
+                  entries, matched by exact normalised question text (not
+                  semantic similarity — a paraphrase is deliberately a cache
+                  miss, because a wrong hit on a near-duplicate question is a
+                  worse failure than one redundant LLM call).
+   reranker.py  — FlashrankReranker (cross-encoder, ONNX, CPU) or
+                  NullReranker (passthrough). Swappable because reranking is
+                  a policy choice, not a hard dependency of the pipeline.
+   pipeline.py  — RAGPipeline.ask(question): the six-step flow in README.md.
+   cli.py       — the only thing that constructs Datastores/LLM from the
+                  environment and wires them into RAGPipeline.
+
+WHY TWO VENDORED PACKAGES INSTEAD OF ONE MONOLITH
+---------------------------------------------------
+`datastores` and `llm` are independently useful and independently testable.
+Neither imports the other. `rag/` is the only place that knows both exist —
+that is where the actual product logic (this specific pipeline shape) lives,
+and it is the smallest of the three by design.
+
+WHY EVERYTHING HAS AN IN-MEMORY / FAKE ADAPTER
+-------------------------------------------------
+`datastores.memory.InMemoryPostgres` / `InMemoryRedis` and `llm.fake.FakeProvider`
+let `tests/test_rag_pipeline.py` run the entire flow — embed, search, rerank,
+generate, cache, cache-hit — with no network call and no running database.
+A pipeline bug shows up as a failing assertion in CI, not as a surprise
+against production Postgres.
+
+WHERE CREDENTIALS LIVE
+------------------------
+`.env` (gitignored) holds real values. `.env.example` (committed) documents
+every variable with no real values in it. `config.py` in each package reads
+`os.environ` exactly once, at startup, and reports every missing/invalid
+variable at once rather than failing on the first query with the first
+problem.
+
+WHAT TO CHANGE WHERE
+----------------------
+- Different table or column names           -> .env (RAG_TABLE, RAG_*_COLUMN)
+- Different LLM model                        -> .env (LLM_MODEL, LLM_EMBED_MODEL)
+- Retrieve more/fewer candidates             -> .env (RAG_RETRIEVAL_K, RAG_RERANK_K)
+- Cache more/fewer Q&A pairs                 -> .env (RAG_CACHE_MAX_SIZE)
+- Turn off reranking                         -> rag/cli.py: pass NullReranker()
+- Change the answer's system prompt          -> rag/pipeline.py: _SYSTEM_PROMPT
+- Add a new store (e.g. Supabase)            -> datastores/ already ships an
+                                                 adapter; nothing in rag/ needs
+                                                 to change unless the pipeline
+                                                 itself starts using it.

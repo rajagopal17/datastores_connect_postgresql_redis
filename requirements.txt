@@ -1,0 +1,24 @@
+# ── RAG query pipeline: embed -> pgvector retrieval -> rerank -> answer ────
+# Cache layer (Redis) keeps the last N question/answer pairs and short-circuits
+# repeat questions. See rag/, datastores/, llm/ for the module boundaries.
+
+# datastores/postgres.py -- read-only Postgres access + pgvector search
+psycopg[binary,pool]>=3.1
+pgvector>=0.2
+
+# datastores/redis_store.py -- Q&A cache
+redis>=5.0
+
+# llm/ -- OpenAI chat + embeddings, with retry/backoff/circuit-breaker/budget
+openai>=1.50
+
+# rag/reranker.py -- optional cross-encoder reranking (ONNX, CPU, no torch)
+flashrank==0.2.10
+
+# shared utilities
+python-dotenv>=1.0
+
+# tests (pytest-asyncio covers the async adapter tests the templates ship
+# alongside the sync ones this project actually uses)
+pytest>=8.0
+pytest-asyncio>=0.23
